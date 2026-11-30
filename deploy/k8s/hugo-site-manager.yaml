@@ -105,26 +105,51 @@ spec:
   selector: { app: hugo-site-manager }
   ports: [{ port: 80, targetPort: http, name: http }]
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+# HTTPS through the Gateway API (Ingress-Nginx was retired upstream in 2026). These manifests use Envoy Gateway:
+# a Gateway with an HTTPS listener for HOST whose certificateRefs points at the Secret below (plus a ReferenceGrant
+# in this namespace if the Gateway lives elsewhere). Adjust parentRefs to your Gateway and listener. With another
+# Gateway API implementation, drop the BackendTrafficPolicy and set its equivalent of the two timeouts.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
 metadata:
   name: hugo-site-manager
   namespace: myminio
-  annotations:
-    cert-manager.io/issuer: letsencrypt-prod          # namespaced Issuer, not ClusterIssuer
-    nginx.ingress.kubernetes.io/proxy-body-size: 64m  # image/video uploads
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
-    nginx.ingress.kubernetes.io/ssl-redirect: "true"
 spec:
-  ingressClassName: nginx
-  tls:
-    - hosts: [HOST]
-      secretName: letsencrypt-prod-hugo-site-manager
+  parentRefs:
+    - name: public
+      namespace: gateway
+      sectionName: https-hugo-site-manager
+  hostnames: ["HOST"]
   rules:
-    - host: HOST
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service: { name: hugo-site-manager, port: { name: http } }
+    - backendRefs:
+        - name: hugo-site-manager
+          port: 80
+      timeouts:
+        request: 0s              # no total limit: Envoy's 15 s default would cut uploads and publishes
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: hugo-site-manager
+  namespace: myminio
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: hugo-site-manager
+  timeout:
+    http:
+      streamIdleTimeout: 600s    # long uploads/publishes (was nginx proxy-read-timeout 600)
+---
+# TLS certificate for the Gateway listener (cert-manager, namespaced Issuer letsencrypt-prod with an HTTP-01 gatewayHTTPRoute solver)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: letsencrypt-prod-hugo-site-manager
+  namespace: myminio
+spec:
+  secretName: letsencrypt-prod-hugo-site-manager
+  dnsNames: ["HOST"]
+  issuerRef:
+    name: letsencrypt-prod
+    kind: Issuer
