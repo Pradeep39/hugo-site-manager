@@ -106,6 +106,11 @@ multi-line expansions. `\\` never opens autocomplete. The preview ignores a half
 Live preview patches only changed blocks (keyed by HTML minus `data-line`) so videos don't restart; scroll
 sync maps editor content y (line markers `<i class="ln">` in the overlay) ↔ preview content y (`data-line`
 blocks) and puts the caret's block at the caret's screen height (`scrollTarget`).
+Sync is two-way: whichever pane the user works in drives (`driver`; wheel/touch/click/key are strong intent,
+hover/pointermove weak and ignored for 200 ms after the other pane's strong intent), the preview maps back with
+`mapScrollBack`/`editorTarget`, and a one-shot `applied` scrollTop per pane drops the follower's own scroll event.
+Root-relative media in live mode resolve into `/preview/<site>/` (`previewAssetUrl`); `/images/...` at the app
+root returns the app's HTML, which is what a broken preview image means.
 
 ## Working agreements
 
