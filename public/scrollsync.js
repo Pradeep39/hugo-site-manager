@@ -1,4 +1,4 @@
-// Editor → preview scroll sync. Pure helpers are exported for tests; the DOM part is initScrollSync().
+// Two-way editor ↔ preview scroll sync. Pure helpers are exported for tests; the DOM part is initScrollSync().
 
 /** Normalise heading text so "## 2. Matrices **as** maps" matches the rendered "2. Matrices as maps". */
 export function norm(s) {
@@ -64,6 +64,26 @@ export function scrollTarget(anchors, editor, preview) {
   const at = Math.max(preview.minRef ?? 0, frac * preview.height);
   const target = mapScroll(editor.refY, anchors) - at;
   return Math.min(preview.maxScroll, Math.max(0, target));
+}
+
+/** The inverse map: preview content y → editor content y, through the same anchor pairs. */
+export function mapScrollBack(p, anchors) {
+  return mapScroll(p, anchors.map((a) => ({ e: a.p, p: a.e })));
+}
+
+/**
+ * Editor scrollTop for a preview the user is scrolling: the editor's counterpart of the preview's
+ * reading point goes to the same relative height in the editor.
+ *  preview: { scrollTop, height, maxScroll, refY }  refY = reading point in preview content coords
+ *  editor:  { height, maxScroll }
+ */
+export function editorTarget(anchors, preview, editor) {
+  if (preview.scrollTop <= 0) return 0;
+  if (preview.scrollTop >= preview.maxScroll - 1 && preview.maxScroll > 0) return editor.maxScroll;
+  const onScreen = preview.refY - preview.scrollTop;
+  const frac = Math.min(0.9, Math.max(0, onScreen / Math.max(1, preview.height)));
+  const target = mapScrollBack(preview.refY, anchors) - frac * editor.height;
+  return Math.min(editor.maxScroll, Math.max(0, target));
 }
 
 // ---------------------------------------------------------------- DOM
@@ -181,7 +201,7 @@ export function initScrollSync({ editor, overlay, frame, isSamePage, enabled, fo
     return mono;
   }
 
-  function focus(pv) {
+  function focus(pv, lineOverride) {
     if (!pv?.content) return;
     const on = focusEnabled() && pv.blocks.length > 0;
     pv.content.classList.toggle('hsm-focus', on);
@@ -192,8 +212,8 @@ export function initScrollSync({ editor, overlay, frame, isSamePage, enabled, fo
       st.textContent = FOCUS_CSS;
       pv.doc.head.append(st);
     }
-    const c = visibleCaret();
-    const line = c ? c.line : lineAtY(editor.scrollTop + editor.clientHeight / 3);
+    const c = lineOverride == null ? visibleCaret() : null;
+    const line = lineOverride ?? (c ? c.line : lineAtY(editor.scrollTop + editor.clientHeight / 3));
     // the section = from the heading at/above the line to the next heading
     const isHead = (b) => /^H[1-6]$/.test(b.tagName);
     let from = 0;
@@ -227,25 +247,119 @@ export function initScrollSync({ editor, overlay, frame, isSamePage, enabled, fo
       }, { height: pv.height, maxScroll: pv.max, minRef: NAV_OFFSET + 12 });
       if (pv.isRoot) pv.win.scrollTo({ top: target, behavior: 'instant' });
       else pv.scroller.scrollTop = target;
+      applied.preview = pv.isRoot ? pv.win.scrollY : pv.scroller.scrollTop; // read back: the browser clamps
     }
   }
 
+  /** Preview → editor: the user scrolls the preview; the editor and the section highlight follow it. */
+  function runBack({ scroll = true } = {}) {
+    if (!isSamePage()) return;
+    const pb = previewBlocks();
+    if (!pb) return;
+    const pv = previewState(pb); // no fresh blocks here, so measuring before the focus classes is fine
+    const top = pv.isRoot ? pv.win.scrollY : pv.scroller.scrollTop;
+    const refY = top + Math.max(NAV_OFFSET + 12, pv.height / 3); // reading line, below the fixed navbar
+    // the block at the reading line gives the source line for the section highlight
+    let line = 0;
+    for (const b of pv.blocks) {
+      if (pv.yOf(b) > refY) break;
+      line = Number(b.dataset.line);
+    }
+    focus(pb, pv.blocks.length ? line : undefined);
+    if (scroll && enabled()) {
+      editor.scrollTop = editorTarget(anchorsFor(pv), { scrollTop: top, height: pv.height, maxScroll: pv.max, refY }, {
+        height: editor.clientHeight,
+        maxScroll: Math.max(0, editor.scrollHeight - editor.clientHeight),
+      });
+      applied.editor = editor.scrollTop;
+    }
+  }
+
+  // Whichever pane the user is working in drives; the other follows. Two guards keep them from fighting:
+  // the follower's scroll event for a position we applied ourselves is ignored (it arrives a frame later,
+  // possibly after the driver changed), and merely hovering the other pane (mouseenter / pointermove)
+  // doesn't take over within INTENT_MS of a wheel, touch, click or key in the current one (trackpad momentum).
+  let driver = 'editor';
+  const applied = { editor: null, preview: null }; // scrollTop we last set on each pane
+  const lastIntent = { editor: 0, preview: 0 };
+  const INTENT_MS = 200;
+  let loadedAt = 0;
+  const other = (who) => (who === 'editor' ? 'preview' : 'editor');
+  const intent = (who, strong) => () => {
+    const now = performance.now();
+    if (strong) lastIntent[who] = now;
+    else if (now - lastIntent[other(who)] < INTENT_MS) return;
+    driver = who;
+  };
+  // one-shot: the next scroll event of that pane either is ours (same position) or isn't
+  const ownScroll = (pane, top) => {
+    const a = applied[pane];
+    applied[pane] = null;
+    return a != null && Math.abs(top - a) <= 1;
+  };
+  for (const ev of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'focus']) {
+    editor.addEventListener(ev, intent('editor', true), { passive: true });
+  }
+  editor.addEventListener('mouseenter', intent('editor', false), { passive: true });
+  editor.addEventListener('pointermove', intent('editor', false), { passive: true }); // e.g. to its scrollbar
+  frame.addEventListener('mouseenter', () => {
+    bindPreview(); // the iframe 'load' waits for every image; don't make the user wait for it
+    intent('preview', false)();
+  });
+
   // one rAF; a focus-only request must not cancel a pending scroll sync
   let pending = null;
-  const schedule = ({ scroll = true } = {}) => {
-    pending = { scroll: scroll || !!pending?.scroll };
+  // dir: who leads this sync ('editor' | 'preview'); default = the current driver
+  const schedule = ({ scroll = true, dir } = {}) => {
+    pending = { scroll: scroll || !!pending?.scroll, dir: dir || pending?.dir };
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(() => {
       const opts = pending;
       pending = null;
-      run(opts);
+      if ((opts.dir || driver) === 'preview') runBack(opts);
+      else run(opts);
     });
   };
-  editor.addEventListener('scroll', () => schedule());
+  editor.addEventListener('scroll', () => {
+    if (ownScroll('editor', editor.scrollTop)) return;
+    if (driver === 'editor') schedule();
+  });
+
+  /** Listen to the preview document (a new one after every navigation or rebuild). */
+  function bindPreview() {
+    const doc = frame.contentDocument;
+    if (!doc || doc.__hsmScrollBound) return;
+    doc.__hsmScrollBound = true;
+    const used = intent('preview', true);
+    for (const ev of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      doc.addEventListener(ev, () => { doc.__hsmUsed = true; used(); }, { passive: true, capture: true });
+    }
+    // pointer moving inside the preview (e.g. to its scrollbar, which sends no pointerdown in some browsers)
+    doc.addEventListener('pointermove', intent('preview', false), { passive: true, capture: true });
+    // capture: element scrollers' scroll events don't bubble, but they do reach a capturing listener
+    doc.addEventListener('scroll', (e) => {
+      const pv = previewState();
+      if (!pv) return;
+      // only the page's main scroller counts (not a TOC sidebar or a horizontally scrolled code block)
+      const rootEvent = e.target === doc || e.target === doc.documentElement || e.target === doc.scrollingElement;
+      if (rootEvent ? !pv.isRoot : e.target !== pv.scroller) return;
+      if (ownScroll('preview', pv.isRoot ? pv.win.scrollY : pv.scroller.scrollTop)) return;
+      if (driver === 'preview') schedule();
+    }, { passive: true, capture: true });
+  }
+  // a freshly loaded preview starts at the top: the editor is the reference, whoever was driving
   frame.addEventListener('load', () => {
-    schedule();
-    setTimeout(() => schedule(), 400);
-    setTimeout(() => schedule(), 1500);
+    bindPreview();
+    // the user already scrolled this page while it was still loading (early bind on mouseenter): keep it
+    if (frame.contentDocument?.__hsmUsed) return;
+    driver = 'editor';
+    applied.preview = null;
+    loadedAt = performance.now();
+    schedule({ dir: 'editor' });
+    // late re-aligns (images settling) only while the user hasn't started using the preview
+    const realign = () => { if (lastIntent.preview < loadedAt && driver === 'editor') schedule({ dir: 'editor' }); };
+    setTimeout(realign, 400);
+    setTimeout(realign, 1500);
   });
   new ResizeObserver(() => { lines = null; schedule(); }).observe(editor);
 

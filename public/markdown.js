@@ -291,4 +291,20 @@ function renderList(lines, start, offset, ctx, top) {
   return { html: `<${tagName}${attrs}>\n${lis.join('\n')}\n</${tagName}>`, next: i };
 }
 
+/**
+ * Root-relative media paths (`/images/content/x.gif`) for the live preview. The page is shown under
+ * `previewBase` (`/preview/<site>/`), where Hugo's build put that file; written as is, the browser would
+ * ask this app's root instead. The Markdown itself is never changed. Left alone: anything that isn't
+ * root-relative, paths already under the preview, the site's production path (`/mysite/public/…`, which
+ * the server maps to the preview build), and the app's own routes.
+ */
+export function previewAssetUrl(u, previewBase, prodPath = '') {
+  if (typeof u !== 'string' || !/^\/(?!\/)/.test(u)) return u;
+  const base = String(previewBase || '').replace(/\/+$/, '');
+  if (!base || u === base || u.startsWith(`${base}/`)) return u;
+  if (prodPath && prodPath !== '/' && u.startsWith(prodPath)) return u;
+  if (/^\/(api|vendor|preview)\//.test(u)) return u;
+  return base + u;
+}
+
 export const _test = { renderInline: (s, o = {}) => renderInline(s, { escapes: true, url: (u) => u, ids: new Set(), ...o }), smart };

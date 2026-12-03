@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { renderMarkdown, headingId } from '../public/markdown.js';
+import { renderMarkdown, headingId, previewAssetUrl } from '../public/markdown.js';
 
 const doc = `---
 title: "T"
@@ -82,3 +82,20 @@ test('fidelity: reproduces Hugo’s own rendering of every real post, block for 
     assert.ok(m && Number(m[1]) / Number(m[2]) >= 0.98, out);
   }
 });
+
+test('live preview: root-relative media resolve into the preview build, nothing else changes', () => {
+  const base = '/preview/pradeepr-cloud/';
+  const prod = '/mysite/public/';
+  assert.equal(previewAssetUrl('/images/content/solution_arch.gif', base, prod), '/preview/pradeepr-cloud/images/content/solution_arch.gif');
+  assert.equal(previewAssetUrl('/images/a b.png?x=1#t=5', base, prod), '/preview/pradeepr-cloud/images/a b.png?x=1#t=5');
+  for (const keep of ['/preview/pradeepr-cloud/images/x.png', '/mysite/public/images/x.png', '/api/sites/x/raw?path=a', '/vendor/katex/x.css',
+    'https://cdn.example/x.png', '//cdn.example/x.png', 'hero.svg', '../x.png', '#frag', '', undefined]) {
+    assert.equal(previewAssetUrl(keep, base, prod), keep, `unchanged: ${keep}`);
+  }
+  // a root-hosted site has no production prefix; its root-relative media still go to the preview build
+  assert.equal(previewAssetUrl('/images/x.png', '/preview/ananyareddy-com/', ''), '/preview/ananyareddy-com/images/x.png');
+  // the renderer passes image URLs through opts.url, so the Markdown source is never rewritten
+  const html = renderMarkdown('![arch](/images/content/solution_arch.gif)\n', { url: (u, k) => (k === 'img' ? previewAssetUrl(u, base, prod) : u) });
+  assert.match(html, /src="\/preview\/pradeepr-cloud\/images\/content\/solution_arch\.gif"/);
+});
+
