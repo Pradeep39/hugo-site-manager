@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { mathAt, mathRegions, completions, expandSnippet, COMMANDS, ENVIRONMENTS } from '../public/mathedit.js';
-import { norm, pairAnchors, mapScroll } from '../public/scrollsync.js';
+import { norm, pairAnchors, mapScroll, mapScrollBack, editorTarget, scrollTarget } from '../public/scrollsync.js';
 
 const at = (doc) => {
   const i = doc.indexOf('|');
@@ -100,6 +100,27 @@ test('scroll sync: heading matching and piecewise mapping', () => {
   assert.equal(mapScroll(500, a), 750);
   assert.equal(mapScroll(950, a), 1600);
   assert.equal(mapScroll(5000, a), 2000);
+});
+
+test('preview -> editor sync: the inverse map and the editor target', () => {
+  const a = [{ e: 0, p: 0 }, { e: 100, p: 300 }, { e: 900, p: 1200 }, { e: 1000, p: 2000 }];
+  // inverse of mapScroll at the anchors and in between
+  for (const y of [0, 100, 500, 900, 950]) assert.ok(Math.abs(mapScrollBack(mapScroll(y, a), a) - y) < 1e-9, `round trip at ${y}`);
+  assert.equal(mapScrollBack(750, a), 500);
+  assert.equal(mapScrollBack(9999, a), 1000);
+  // a flat stretch in the preview (two blocks at the same y) must not divide by zero
+  assert.equal(Number.isFinite(mapScrollBack(300, [{ e: 0, p: 0 }, { e: 100, p: 300 }, { e: 200, p: 300 }, { e: 400, p: 600 }])), true);
+  const ed = { height: 400, maxScroll: 600 };
+  assert.equal(editorTarget(a, { scrollTop: 0, height: 600, maxScroll: 1400, refY: 200 }, ed), 0, 'preview at top -> editor at top');
+  assert.equal(editorTarget(a, { scrollTop: 1400, height: 600, maxScroll: 1400, refY: 1600 }, ed), 600, 'preview at bottom -> editor at bottom');
+  // in between: the editor line matching the preview's reading line sits at the same relative height
+  const pv = { scrollTop: 550, height: 600, maxScroll: 1400, refY: 750 };
+  const t = editorTarget(a, pv, ed);
+  const frac = (pv.refY - pv.scrollTop) / pv.height;
+  assert.ok(Math.abs(t - (mapScrollBack(750, a) - frac * ed.height)) < 1e-9);
+  // and syncing back the other way lands the preview where it was (within a pixel)
+  const back = scrollTarget(a, { scrollTop: t, height: ed.height, maxScroll: ed.maxScroll, refY: t + frac * ed.height }, { height: pv.height, maxScroll: pv.maxScroll, minRef: 0 });
+  assert.ok(Math.abs(back - pv.scrollTop) <= 1, `editor -> preview after preview -> editor: ${back} vs ${pv.scrollTop}`);
 });
 
 test('a TeX line break "\\\\" never opens autocomplete (matrix/cases rows)', () => {

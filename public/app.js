@@ -2,7 +2,7 @@
 import { highlight } from './highlight.js';
 import { initMathAssist } from './mathedit.js';
 import { initScrollSync } from './scrollsync.js';
-import { renderMarkdown } from './markdown.js';
+import { renderMarkdown, previewAssetUrl } from './markdown.js';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -832,8 +832,22 @@ function isSamePage() {
   }
 }
 
-/** Relative image/video paths are resolved against the post's folder and served from disk (always current). */
+/** "/mysite/public/" for a baseURL like https://host/mysite/public/ (same rule as the server's sitePrefix). */
+function sitePrefix() {
+  try {
+    const p = new URL(S.site?.baseURL || '', 'http://x').pathname;
+    return p.length > 1 ? p.replace(/\/?$/, '/') : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Relative image/video paths are resolved against the post's folder and served from disk (always current).
+ * Root-relative ones (/images/content/x.gif) point into the preview build, where Hugo put them.
+ */
 function liveUrl(u, kind) {
+  if (kind === 'img' && S.site && /^\/(?!\/)/.test(u || '')) return previewAssetUrl(u, `/preview/${S.site.id}/`, sitePrefix());
   if (!u || /^([a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(u) || kind !== 'img') return u;
   const cut = u.search(/[?#]/);
   const rel = cut < 0 ? u : u.slice(0, cut);
@@ -892,11 +906,21 @@ function patchBlocks(doc, pc, html) {
 
 /** Media written as raw HTML (<video src="clip.mp4">) gets the same relative-path treatment. */
 function fixMedia(root) {
-  const els = root.matches?.('img[src], video[src], source[src], audio[src]') ? [root] : [];
-  for (const m of [...els, ...root.querySelectorAll('img[src], video[src], source[src], audio[src]')]) {
-    const src = m.getAttribute('src');
-    const fixed = liveUrl(src, 'img');
-    if (fixed !== src) m.setAttribute('src', fixed);
+  const sel = 'img, video, source, audio';
+  const els = root.matches?.(sel) ? [root] : [];
+  for (const m of [...els, ...root.querySelectorAll(sel)]) {
+    for (const attr of ['src', 'poster']) {
+      const v = m.getAttribute(attr);
+      if (v == null) continue;
+      const fixed = liveUrl(v, 'img');
+      if (fixed !== v) m.setAttribute(attr, fixed);
+    }
+    const ss = m.getAttribute('srcset'); // "a.png 1x, /images/b.png 2x": map each URL, keep descriptors
+    if (ss) {
+      // candidates are separated by ", " (a comma inside a URL, as in data: URIs or c_fill,w_200, has none)
+      const fixed = ss.split(/,\s+/).map((part) => part.trim().replace(/^\S+/, (u) => (/^data:/i.test(u) ? u : liveUrl(u, 'img')))).join(', ');
+      if (fixed !== ss) m.setAttribute('srcset', fixed);
+    }
   }
 }
 function liveRender({ force = false } = {}) {
