@@ -88,7 +88,7 @@ up otherwise) — leave it off until you've confirmed nothing else lives under t
 ```
 
 Top level: `listen`, `auth.username`, `auth.passwordHash`, `auth.sessionHours`, `secureCookies`
-(set true behind HTTPS), `trustProxy` (use `X-Forwarded-For` for login throttling behind ingress),
+(set true behind HTTPS), `trustProxy` (use `X-Forwarded-For` for login throttling behind a reverse proxy),
 `hugo.binary` (pin a specific binary and disable the switcher).
 
 Environment overrides: `HSM_DATA_DIR`, `HSM_CONFIG`, `HSM_HOST`, `HSM_PORT`, `HSM_USERNAME`,
@@ -111,8 +111,8 @@ kubectl -n myminio rollout restart deploy/hugo-site-manager
 Secrets are created separately (never in git): `hugo-site-manager-auth` holds `HSM_PASSWORD_HASH`
 (`npm run -s set-password -- --print`), `hugo-site-manager` holds `GITHUB_TOKEN`, `MC_HOST_minio`
 and `HSM_SESSION_SECRET` (see `deploy/k8s/secret.example.sh`). `mc` is copied onto the PVC from the
-running MinIO pod (`minio/mc` and Quay's MinIO images are no longer publicly pullable). An Ingress with
-a cert-manager `Issuer` gives HTTPS; an optional MetalLB `LoadBalancer` gives a plain-HTTP LAN address
+running MinIO pod (`minio/mc` and Quay's MinIO images are no longer publicly pullable). A Gateway API `HTTPRoute`
+(the manifests use Envoy Gateway) with a cert-manager `Certificate` gives HTTPS; an optional MetalLB `LoadBalancer` gives a plain-HTTP LAN address
 (`trustProxy` is a CIDR list so LAN clients can't spoof `X-Forwarded-For`).
 
 In the cluster the app works on its own copies of the sites, so **GitHub is the hand-off point**

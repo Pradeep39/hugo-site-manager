@@ -154,28 +154,51 @@ spec:
   selector: { app: hugo-site-manager }
   ports: [{ port: 80, targetPort: http, name: http }]
 ---
-apiVersion: networking.k8s.io/v1
-kind: Ingress
+# HTTPS through Envoy Gateway (Gateway gateway/public, listener https-sites); Ingress-Nginx was uninstalled 2026-11-29.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
 metadata:
   name: hugo-site-manager
   namespace: myminio
-  annotations:
-    cert-manager.io/issuer: letsencrypt-prod
-    nginx.ingress.kubernetes.io/proxy-body-size: 64m
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
 spec:
-  ingressClassName: nginx
-  tls:
-    - hosts: [sites.pradeepr.cloud]
-      secretName: letsencrypt-prod-sites
+  parentRefs:
+    - name: public
+      namespace: gateway
+      sectionName: https-sites
+  hostnames: ["sites.pradeepr.cloud"]
   rules:
-    - host: sites.pradeepr.cloud
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service: { name: hugo-site-manager, port: { name: http } }
+    - backendRefs:
+        - name: hugo-site-manager
+          port: 80
+      timeouts:
+        request: 0s              # no total limit: Envoy's 15 s default would cut uploads and publishes
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: hugo-site-manager
+  namespace: myminio
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: hugo-site-manager
+  timeout:
+    http:
+      streamIdleTimeout: 600s    # long uploads/publishes (was nginx proxy-read-timeout 600)
+---
+# TLS certificate for the Gateway listener (cert-manager, namespaced Issuer letsencrypt-prod with an HTTP-01 gatewayHTTPRoute solver)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: letsencrypt-prod-sites
+  namespace: myminio
+spec:
+  secretName: letsencrypt-prod-sites
+  dnsNames: ["sites.pradeepr.cloud"]
+  issuerRef:
+    name: letsencrypt-prod
+    kind: Issuer
 ---
 # LAN-only plain-HTTP address (MetalLB), like the other sites' LAN IPs.
 # externalTrafficPolicy: Local keeps the real client IP (192.168.86.x), which is outside the

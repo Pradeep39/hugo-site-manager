@@ -125,9 +125,20 @@ test('preview build serves drafts and maps files to URLs', async () => {
 });
 
 test('publish builds, fixes folder links for MinIO, and deploys', async () => {
+  // A draft must be left out of the live build, and the publish must say so (it once reported "live"
+  // while silently skipping the post the user had just written).
+  const draftDir = path.join(SITE, 'content', 'posts', 'hsm-draft-probe');
+  fs.mkdirSync(draftDir, { recursive: true });
+  fs.writeFileSync(path.join(draftDir, 'index.md'), '---\ntitle: "HSM draft probe"\ndate: 2026-01-01\ndraft: true\n---\n\nDRAFT-MARKER\n');
   const job = (await h.call('POST', '/api/sites/test-site/publish', { body: {} })).body;
   const done = await h.waitFor(job.id);
   assert.equal(done.status, 'succeeded', done.lines.map((l) => l.m).join('\n'));
+  const skipped = done.result?.skipped || [];
+  assert.ok(skipped.some((p) => p.title === 'HSM draft probe' && p.reason === 'draft'), `draft reported as skipped: ${JSON.stringify(skipped)}`);
+  assert.ok(done.lines.some((l) => l.s === 'err' && /not published \(draft\): HSM draft probe/.test(l.m)), 'draft named in the publish log');
+  const walkAll = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walkAll(path.join(d, e.name)) : [path.join(d, e.name)]));
+  assert.ok(!walkAll(DEPLOYED).some((f) => f.endsWith('.html') && fs.readFileSync(f, 'utf8').includes('DRAFT-MARKER')), 'draft content is not in the live build');
+  fs.rmSync(draftDir, { recursive: true, force: true });
   const index = fs.readFileSync(path.join(DEPLOYED, 'index.html'), 'utf8');
   assert.doesNotMatch(index, /href="https:\/\/minio\.example\.test\/mysite\/public/, 'hrefs are relativized');
   assert.match(index, /href="\/mysite\/public\/posts\/index\.html"/);

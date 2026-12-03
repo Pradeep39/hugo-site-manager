@@ -62,10 +62,13 @@ kubectl -n myminio rollout restart deploy/hugo-site-manager && kubectl -n mymini
 - `minio/mc` is gone from Docker Hub and `quay.io/minio/*` returns 401 — `mc` was copied out of the running
   MinIO pod: `kubectl exec myminio-pool-0-0 -c minio -- cat /usr/bin/mc | kubectl exec -i deploy/hugo-site-manager -c app -- sh -c 'cat > /data/tools/bin/mc && chmod +x /data/tools/bin/mc'`.
   Consequence the user knows about: the MinIO tenant image can't be re-pulled (cached only on worker04).
-- Ingress `sites.pradeepr.cloud` (DNS CNAME → pradeepr.cloud → public IP), cert from the **namespaced
-  `letsencrypt-prod` Issuer** (`cert-manager.io/issuer`, not cluster-issuer). LAN Service
+- `sites.pradeepr.cloud` (DNS CNAME → pradeepr.cloud → public IP) is routed by **Envoy Gateway** since
+  2026-11-29 (Ingress-Nginx was uninstalled): HTTPRoute + BackendTrafficPolicy `myminio/hugo-site-manager`
+  (no total request limit, 600 s idle) on Gateway `gateway/public`, listener `https-sites`; the
+  Certificate `myminio/letsencrypt-prod-sites` comes from the **namespaced `letsencrypt-prod` Issuer**
+  (HTTP-01 via `gatewayHTTPRoute`, not a ClusterIssuer). All three are in `deploy/k8s/cluster.yaml`. LAN Service
   `hugo-site-manager-lan` on MetalLB `192.168.86.7` with `externalTrafficPolicy: Local`; config
-  `trustProxy: ["10.244.0.0/16"]` (pod CIDR) so only ingress pods' `X-Forwarded-*` are believed, and the
+  `trustProxy: ["10.244.0.0/16"]` (pod CIDR) so only the proxy pods' `X-Forwarded-*` are believed, and the
   session cookie is `Secure` only for requests that came through HTTPS.
 - Checking things from inside the cluster: short-lived pods (`kubectl run … --rm -i --restart=Never`) work
   for DNS (`nslookup` against the authoritative `dns1.registrar-servers.com`) and egress tests.
@@ -112,3 +115,6 @@ blocks) and puts the caret's block at the caret's screen height (`scrollTarget`)
 - Don't edit the user's site content without asking; if you create a probe file in a site, delete it at once
   and say so.
 - Publishing to the live buckets and pushing site repos are the user's calls — dry-run first.
+- A production build leaves out `draft: true` (and future-dated/expired) pages. Publish must say so: the job logs
+  `not published (...)` lines and returns `result.skipped`, the Publish dialog names the drafts, and the toast names
+  what was left out (a publish once reported "live" while silently skipping the post the user had just written).

@@ -1028,9 +1028,25 @@ async function renderPublish() {
 $('#pub-dry').addEventListener('click', () => runJob('POST', sitePath('/publish'), { dryRun: true }));
 $('#pub-go').addEventListener('click', async () => {
   if (S.dirty) return toast('Save your open file first', true);
-  if (!(await confirmBox('Publish live', `Build ${S.site.name} and upload it to ${S.site.deploy.target || S.site.deploy.type}? Drafts are not included.`, 'Publish'))) return;
+  // Name the drafts this publish leaves out (page list from the last preview build), and call out the open
+  // page if it is one: a "published" message must never hide that the post you just wrote isn't live.
+  const pages = await api('GET', sitePath('/pages')).catch(() => []);
+  const drafts = (Array.isArray(pages) ? pages : []).filter((p) => p.draft);
+  const fm = S.file && !S.file.binary && S.file.path.endsWith('.md') ? frontMatterRange(editor.value) : null;
+  const openIsDraft = !!fm && /^draft:\s*true\s*$/m.test(fm.body);
+  const fields = [{ type: 'note', text: `Build ${S.site.name} and upload it to ${S.site.deploy.target || S.site.deploy.type}?` }];
+  if (openIsDraft) {
+    fields.push({ type: 'note', text: `The page you have open (${S.file.path}) is a draft, so it will NOT be published. Untick "Draft" in the editor and save to include it.` });
+  }
+  if (drafts.length) fields.push({ type: 'note', text: `Not included (draft): ${drafts.map((p) => p.title || p.path).join(', ')}` });
+  else fields.push({ type: 'note', text: 'Drafts are not included.' });
+  if (!(await dialog('Publish live', fields, 'Publish'))) return;
   runJob('POST', sitePath('/publish'), { backupFirst: $('#pub-backup').checked }, { onDone: (j) => {
-    if (j.status === 'succeeded') toast('Published 🎉');
+    if (j.status === 'succeeded') {
+      const skipped = j.result?.skipped || [];
+      if (skipped.length) toast(`Published, but left out: ${skipped.map((p) => `${p.title} (${p.reason})`).join(', ')}`, true);
+      else toast('Published 🎉');
+    }
     renderPublish();
   } });
 });
