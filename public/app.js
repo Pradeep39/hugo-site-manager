@@ -1041,7 +1041,7 @@ async function renderPublish() {
   facts.replaceChildren(
     el('dt', {}, 'Live site'), el('dd', {}, s.publicURL ? el('a', { href: s.publicURL, target: '_blank', rel: 'noopener' }, s.publicURL) : '—'),
     el('dt', {}, 'Built for'), el('dd', {}, el('code', {}, s.baseURL || 'not configured')),
-    el('dt', {}, 'Uploads to'), el('dd', {}, s.deploy.type === 'mc' ? el('code', {}, `mc mirror → ${s.deploy.target}`) : s.deploy.type,
+    el('dt', {}, 'Uploads to'), el('dd', {}, (s.deploy.type === 'mc' || s.deploy.type === 'rc') ? el('code', {}, `${s.deploy.type} mirror → ${s.deploy.target}`) : s.deploy.type,
       s.deploy.removeExtraneous ? ' (removes files not in the build)' : ''),
     el('dt', {}, 'Last published'), el('dd', {}, s.state.lastDeploy ? `${fmtDate(s.state.lastDeploy)} (${ago(s.state.lastDeploy)})` : 'never from this app'),
     el('dt', {}, 'Last backup'), el('dd', {}, s.state.lastBackup ? `${fmtDate(s.state.lastBackup)} (${ago(s.state.lastBackup)})` : 'never from this app'),

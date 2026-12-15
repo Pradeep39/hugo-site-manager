@@ -18,7 +18,7 @@ A small web app for running one or more [Hugo](https://gohugo.io) websites from 
   caret's block at the same screen height in both panes (dense per-block anchors, re-aligned when images
   and videos load); *Focus* dims everything but the section being edited.
 - **Publish** – production build (no drafts) for the site's real URL, fixes links so they work out of a
-  MinIO/S3 bucket, then uploads with `mc mirror`. Optional "back up to GitHub first". Dry-run button.
+  MinIO/S3 bucket, then uploads with `mc mirror` (MinIO client) or `rc mirror` (RustFS client). Optional "back up to GitHub first". Dry-run button.
 - **Backup** – commit + push to GitHub; one-click "create a private repo and connect" for sites that
   aren't in git yet; refuses files over GitHub's 100 MB limit before pushing; "Pull latest" for working
   from several machines.
@@ -60,7 +60,7 @@ Side effects of the change: the published pages no longer include Hugo's `livere
 flow shipped the dev server's output), and home-page anchors become `index.html#about` on both sites.
 Your site's own `public/` folder is left alone (set `deploy.syncPublicDir: true` if you want it updated).
 
-Then `mc mirror --overwrite <build>/ <deploy.target>/`. Set `deploy.removeExtraneous: true` to also
+Then `mc mirror --overwrite <build>/ <deploy.target>/` (or `rc mirror --overwrite` with `"type": "rc"`). Set `deploy.removeExtraneous: true` to also
 delete files in the bucket that are no longer in the build (old hashed `application.*.js` bundles pile
 up otherwise) — leave it off until you've confirmed nothing else lives under that prefix.
 
@@ -79,6 +79,7 @@ up otherwise) — leave it off until you've confirmed nothing else lives under t
   "build":  { "baseURL": "https://minio.pradeepr.cloud/mysite/public/", "environment": "production", "args": [] },
   "postProcess": { "relativizeHTML": true, "directoryIndexLinks": true },
   "deploy": { "type": "mc", "target": "minio/mysite/public", "removeExtraneous": false },
+  //         or { "type": "rc", "target": "rustfs/mysite/public" }  (RustFS's rc client; "rc": "/path/to/rc" to pin the binary)
   //         or { "type": "command", "command": "rsync -a \"$HSM_BUILD_DIR/\" host:/srv/site/" }  ($HSM_DRY_RUN=1 on dry runs)
   //         or { "type": "none" }
   "git": { "remote": "origin", "branch": "main",
@@ -94,7 +95,8 @@ Top level: `listen`, `auth.username`, `auth.passwordHash`, `auth.sessionHours`, 
 Environment overrides: `HSM_DATA_DIR`, `HSM_CONFIG`, `HSM_HOST`, `HSM_PORT`, `HSM_USERNAME`,
 `HSM_PASSWORD_HASH`, `HSM_SESSION_SECRET`, `HSM_SECURE_COOKIES`, `HSM_TRUST_PROXY`, `HSM_HUGO_BINARY`,
 `GITHUB_TOKEN` (HTTPS push + repo creation; without it git uses your SSH key and repo creation uses `gh`).
-`mc` reads `MC_HOST_<alias>=https://ACCESS:SECRET@host` if you don't want an `~/.mc/config.json`.
+`mc` reads `MC_HOST_<alias>=https://ACCESS:SECRET@host` if you don't want an `~/.mc/config.json`; `rc` reads
+`RC_HOST_<alias>` in the same form.
 
 ## Run it on the cluster (edit from anywhere)
 

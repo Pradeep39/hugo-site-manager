@@ -2,9 +2,11 @@
 # app code from a ConfigMap tarball, hugo/go downloaded once onto the PVC, mc copied once onto the PVC
 # from the running MinIO pod (minio/mc and quay.io/minio images are no longer publicly pullable):
 #   kubectl -n myminio exec myminio-pool-0-0 -c minio -- cat /usr/bin/mc | kubectl -n myminio exec -i deploy/hugo-site-manager -- sh -c 'mkdir -p /data/tools/bin && cat > /data/tools/bin/mc && chmod +x /data/tools/bin/mc'
+# rc (RustFS client, publishes the sites): rustfs-cli-linux-arm64 release asset from github.com/rustfs/cli, sha256-checked,
+#   installed as /data/tools/bin/rc; its aliases come from RC_HOST_<alias> like mc's MC_HOST_<alias>.
 # Secrets (created separately, never in this file):
 #   hugo-site-manager-auth : HSM_PASSWORD_HASH
-#   hugo-site-manager      : GITHUB_TOKEN, MC_HOST_minio, HSM_SESSION_SECRET
+#   hugo-site-manager      : GITHUB_TOKEN, MC_HOST_minio, MC_HOST_rustfs, RC_HOST_rustfs, HSM_SESSION_SECRET
 # App code:  kubectl -n myminio create configmap hugo-site-manager-app --from-file=app.tgz
 apiVersion: v1
 kind: ConfigMap
@@ -22,10 +24,10 @@ data:
           "id": "pradeepr-cloud",
           "name": "Pradeep's Cloud Blog",
           "path": "/data/sites/pradeepr.cloud",
-          "publicURL": "https://minio.pradeepr.cloud/mysite/public/index.html",
+          "publicURL": "https://rustfs.pradeepr.cloud/mysite/public/index.html",
           "frontMatterStyle": "toha",
-          "build": { "baseURL": "https://minio.pradeepr.cloud/mysite/public/" },
-          "deploy": { "type": "mc", "target": "minio/mysite/public" },
+          "build": { "baseURL": "https://rustfs.pradeepr.cloud/mysite/public/" },
+          "deploy": { "type": "rc", "target": "rustfs/mysite/public" },
           "git": { "remote": "origin", "branch": "main",
                    "author": { "name": "Pradeep Reddy", "email": "16216080+Pradeep39@users.noreply.github.com" } }
         },
@@ -36,7 +38,7 @@ data:
           "publicURL": "https://ananyareddy.com/",
           "frontMatterStyle": "toha",
           "build": { "baseURL": "https://ananyareddy.com/site/public/" },
-          "deploy": { "type": "mc", "target": "minio/site/public" },
+          "deploy": { "type": "rc", "target": "rustfs/site/public" },
           "git": { "remote": "origin", "branch": "main",
                    "author": { "name": "Pradeep Reddy", "email": "16216080+Pradeep39@users.noreply.github.com" } }
         }
