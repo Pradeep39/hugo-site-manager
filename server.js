@@ -426,6 +426,43 @@ function katexDist() {
   return fs.existsSync(path.join(bundled, 'katex.min.js')) ? (katexDistCache = bundled) : null;
 }
 
+let hljsDirCache;
+/** highlight.js for the live preview's code blocks, from a site's own node_modules (Toha bundles it). */
+function hljsDir() {
+  if (hljsDirCache && fs.existsSync(hljsDirCache)) return hljsDirCache;
+  for (const site of config().sites) {
+    const d = path.join(site.path, 'node_modules', 'highlight.js');
+    if (fs.existsSync(path.join(d, 'lib', 'index.js')) && fs.existsSync(path.join(d, 'es', 'languages'))) return (hljsDirCache = d);
+  }
+  return null;
+}
+
+/**
+ * The npm package has no file a browser can import: its es/index.js re-exports CommonJS (lib/). So build one ES module:
+ * lib/core.js (CommonJS, requires nothing) wrapped for its module.exports, plus every language lib/index.js registers,
+ * from es/languages/<file>.js (real ES modules, each "export { name as default }"), each in its own function scope.
+ */
+const hljsBundles = new Map();
+function hljsBundle(dir) {
+  if (hljsBundles.has(dir)) return hljsBundles.get(dir);
+  const core = fs.readFileSync(path.join(dir, 'lib', 'core.js'), 'utf8');
+  const index = fs.readFileSync(path.join(dir, 'lib', 'index.js'), 'utf8');
+  const parts = [
+    '// highlight.js for the Hugo Site Manager live preview, generated from this site\'s node_modules/highlight.js',
+    `const hljs = (() => { const module = { exports: {} }; const exports = module.exports;\n${core}\nreturn module.exports; })();`,
+  ];
+  for (const [, name, file] of index.matchAll(/registerLanguage\('([^']+)',\s*require\('\.\/languages\/([\w.-]+)'\)\)/g)) {
+    const src = fs.readFileSync(path.join(dir, 'es', 'languages', `${file}.js`), 'utf8');
+    const m = src.match(/^export \{ (\w+) as default \};\s*$/m);
+    if (!m) continue; // an unexpected file shape: leave that language out rather than break the rest
+    parts.push(`hljs.registerLanguage(${JSON.stringify(name)}, (() => {\n${src.replace(m[0], `return ${m[1]};`)}\n})());`);
+  }
+  parts.push('export default hljs;');
+  const js = parts.join('\n');
+  hljsBundles.set(dir, js);
+  return js;
+}
+
 export async function handle(req, res) {
   const url = new URL(req.url, 'http://local');
   const pathname = decodeURIComponent(url.pathname);
@@ -478,6 +515,14 @@ export async function handle(req, res) {
     const dist = katexDist();
     if (!dist) return send(res, 404, 'KaTeX not found in any site node_modules');
     return serveFile(req, res, safeJoin(dist, pathname.slice('/vendor/katex/'.length)), { cache: true });
+  }
+
+  if (pathname === '/vendor/highlight.mjs') {
+    // highlight.js for code blocks the live preview inserts: Toha highlights code once, at page load, with the copy
+    // it bundles from node_modules, so the editor runs that same version.
+    const dir = hljsDir();
+    if (!dir) return send(res, 404, 'highlight.js not found in any site node_modules');
+    return send(res, 200, hljsBundle(dir), { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
   }
 
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Method not allowed');

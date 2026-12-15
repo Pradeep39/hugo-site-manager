@@ -111,6 +111,21 @@ test('create section + post, edit with conflict detection', async () => {
   await h.call('DELETE', '/api/sites/test-site/file?path=content/x.sh');
 });
 
+test("the site's own highlight.js is served for the live preview as one working ES module", async () => {
+  const r = await h.call('GET', '/vendor/highlight.mjs', { raw: true });
+  assert.equal(r.status, 200);
+  assert.match(String(r.headers['content-type']), /javascript/);
+  // import it for real and highlight like the browser does: same API, languages registered, auto-detection works
+  const file = path.join(TMP, 'highlight.mjs');
+  fs.writeFileSync(file, r.body);
+  const hljs = (await import(file)).default;
+  assert.ok(hljs.listLanguages().length > 100, `${hljs.listLanguages().length} languages`);
+  assert.ok(hljs.getLanguage('yaml') && hljs.getLanguage('bash') && hljs.getLanguage('yml'), 'languages and aliases');
+  assert.match(hljs.highlight('apiVersion: v1\nkind: Pod\n', { language: 'yaml' }).value, /<span class="hljs-attr">apiVersion:<\/span>/);
+  const auto = hljs.highlightAuto('$ kubectl -n rustfs get pods -o wide\n');
+  assert.ok(auto.language && /hljs-/.test(auto.value), 'auto-detection picks a language and colours it');
+});
+
 test('preview build serves drafts and maps files to URLs', async () => {
   const job = (await h.call('POST', '/api/sites/test-site/preview')).body;
   const done = await h.waitFor(job.id);

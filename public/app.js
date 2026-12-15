@@ -965,6 +965,47 @@ function enhanceCodeBlocks(doc, root) {
   }
 }
 
+/**
+ * Toha also runs highlight.js over every `pre code` once, at page load: that gives code its block layout (code.hljs)
+ * and its colours. Blocks the live preview inserts later get the same pass here, with the same version (the site's
+ * own node_modules, served as one ES module at /vendor/highlight.mjs) and Toha's settings. Only on sites whose built
+ * page shows it.
+ */
+let hljsLoad = null;
+function loadHljs() {
+  hljsLoad ??= import('/vendor/highlight.mjs').then((m) => {
+    const hljs = m.default;
+    hljs.configure({ ignoreUnescapedHTML: true });
+    return hljs;
+  }).catch((e) => {
+    hljsLoad = null; // try again on the next render
+    throw e;
+  });
+  return hljsLoad;
+}
+function usesHljs(doc, pc) {
+  if (!S.site?.id) return false;
+  const key = `hsm.hljs.${S.site.id}`;
+  if (!pc.dataset.hsmLive) {
+    if (doc.querySelector('pre code.hljs')) localStorage.setItem(key, '1');
+    else if (doc.querySelector('pre code') && localStorage.getItem(key) !== '1') localStorage.setItem(key, '0');
+  }
+  return localStorage.getItem(key) === '1';
+}
+async function highlightCodeBlocks(root) {
+  const todo = [...root.querySelectorAll('pre code:not([data-highlighted])')];
+  if (!todo.length) return;
+  let hljs;
+  try {
+    hljs = await loadHljs();
+  } catch {
+    return;
+  }
+  let n = 0;
+  for (const el of todo) if (el.isConnected && !el.dataset.highlighted) { hljs.highlightElement(el); n++; }
+  if (n) scrollSync.sync(); // code.hljs adds padding: re-measure the blocks
+}
+
 /** Media written as raw HTML (<video src="clip.mp4">) gets the same relative-path treatment. */
 function fixMedia(root) {
   const sel = 'img, video, source, audio';
@@ -1029,8 +1070,10 @@ function liveRender({ force = false } = {}) {
   });
   if (!force && html === lastLiveHtml && pc.dataset.hsmLive === '1') return;
   lastLiveHtml = html;
+  const hljsOn = usesHljs(doc, pc); // read the built page before the first patch replaces it
   patchBlocks(doc, pc, html);
   enhanceCodeBlocks(doc, pc);
+  if (hljsOn) highlightCodeBlocks(pc);
   pc.dataset.hsmLive = '1';
   scrollSync.focusNow(); // before the browser paints the new blocks
   if (!doc.getElementById('hsm-katex-css')) {
