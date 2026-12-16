@@ -846,6 +846,15 @@ function sitePrefix() {
  * Relative image/video paths are resolved against the post's folder and served from disk (always current).
  * Root-relative ones (/images/content/x.gif) point into the preview build, where Hugo put them.
  */
+/** {{< relref "posts/x/index.md" >}} -> the page's preview URL (paths are relative to content/, as in Hugo). */
+function liveRef(target) {
+  const t = String(target).split('#')[0].replace(/^\/+/, '').replace(/\/+$/, '');
+  const frag = String(target).includes('#') ? `#${String(target).split('#')[1]}` : '';
+  const want = [`content/${t}`, `content/${t}/index.md`, `content/${t}/_index.md`, `content/${t}.md`];
+  const pg = S.pages.find((p) => want.includes(p.path)) || S.pages.find((p) => t && p.path.endsWith(`/${t}`));
+  return pg ? pg.url + frag : null;
+}
+
 function liveUrl(u, kind) {
   if (kind === 'img' && S.site && /^\/(?!\/)/.test(u || '')) return previewAssetUrl(u, `/preview/${S.site.id}/`, sitePrefix());
   if (!u || /^([a-z][a-z0-9+.-]*:|\/|#|\?)/i.test(u) || kind !== 'img') return u;
@@ -1067,6 +1076,7 @@ function liveRender({ force = false } = {}) {
     escapes: S.site?.mathMarkdownEscapes !== false,
     url: liveUrl,
     codeBlocks: codeBlockStyle(doc, pc),
+    ref: liveRef,
   });
   if (!force && html === lastLiveHtml && pc.dataset.hsmLive === '1') return;
   lastLiveHtml = html;
