@@ -101,6 +101,19 @@ test('create section + post, edit with conflict detection', async () => {
   const stale = await h.call('PUT', '/api/sites/test-site/file', { body: { path: f.path, content: 'x', baseHash: f.hash } });
   assert.equal(stale.status, 409);
 
+  // A save from an editor that still has the pre-rename path must not recreate the old folder (duplicate post).
+  const fresh = (await h.call('GET', `/api/sites/test-site/file?path=${encodeURIComponent(f.path)}`)).body;
+  const oldDir = path.dirname(f.path);
+  const movedDir = `${oldDir} Renamed`;
+  const mv = await h.call('POST', '/api/sites/test-site/rename', { body: { from: oldDir, to: movedDir } });
+  assert.equal(mv.status, 200, JSON.stringify(mv.body));
+  const ghost = await h.call('PUT', '/api/sites/test-site/file', { body: { path: f.path, content: fresh.content, baseHash: fresh.hash } });
+  assert.equal(ghost.status, 409, 'saving to a renamed-away path is refused');
+  assert.match(ghost.body.error || JSON.stringify(ghost.body), /moved, renamed or deleted/);
+  assert.equal(fs.existsSync(path.join(SITE, oldDir)), false, 'the old folder is not recreated');
+  const back = await h.call('POST', '/api/sites/test-site/rename', { body: { from: movedDir, to: oldDir } });
+  assert.equal(back.status, 200);
+
   const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4d30000000049454e44ae426082', 'hex');
   const up = await h.call('POST', `/api/sites/test-site/upload?dir=${encodeURIComponent(path.dirname(f.path))}&name=diagram.png`, { body: png });
   assert.equal(up.body.name, 'diagram.png');
