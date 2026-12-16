@@ -42,8 +42,9 @@ function smart(s) {
 const link = (href, inner, extra = '') =>
   `<a href="${esc(encodeURI(decodeURI(href)).replace(/%25([0-9A-F]{2})/gi, '%$1'))}"${extra}${/^https?:/i.test(href) ? ' target="_blank" rel="noopener"' : ''}>${inner}</a>`;
 
-function renderInline(src, ctx) {
-  const slots = [];
+// slots is shared with nested calls (link text), so a code span stashed by the outer call still resolves
+// inside the link: [`rc`](url) used to render as "undefined".
+function renderInline(src, ctx, slots = []) {
   const keep = (html) => `\u0000${slots.push(html) - 1}\u0000`;
   let s = src;
   // 1. code spans
@@ -69,13 +70,19 @@ function renderInline(src, ctx) {
   s = s.replace(/\\([!-\/:-@[-`{-~])/g, (m, c) => keep(esc(c)));
   // 6. hard breaks
   s = s.replace(/(?: {2,}|\\)\n/g, () => keep('<br>\n'));
+  // 6b. Hugo's ref/relref shortcodes become a link target the editor resolves through the page list
+  //     (ctx.ref: content path -> preview URL). Code spans were stashed above, so `{{< relref >}}` stays literal.
+  const REF = '\u0001ref:';
+  s = s.replace(/\{\{[<%]\s*(?:rel)?ref\s+"([^"]+)"\s*[%>]\}\}/g, (m, target) => REF + encodeURIComponent(target));
+  const resolveRef = (u) => (u.startsWith(REF) ? (ctx.ref ? ctx.ref(decodeURIComponent(u.slice(REF.length))) : null) || '#' : u);
   // 7. images and links (images first)
   const linkRe = /(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(\s*<?([^\s)>]*)>?(?:\s+"([^"]*)")?\s*\)/g;
   s = s.replace(linkRe, (m, bang, text, url, title) => {
     const t = title ? ` title="${esc(title)}"` : '';
     if (bang) return keep(`<img src="${esc(ctx.url(url, 'img'))}" alt="${esc(unescapeMd(text).replace(/\u0000\d+\u0000/g, ''))}"${t}>`);
-    return keep(link(ctx.url(url), renderInline(text, { ...ctx, inLink: true }), t));
+    return keep(link(ctx.url(resolveRef(url)), renderInline(text, { ...ctx, inLink: true }, slots), t));
   });
+  s = s.replace(/\u0001ref:[^\s\u0000]*/g, (m) => keep(esc(resolveRef(m))));
   // 8. linkify bare URLs like goldmark: may follow a quote, and swallows a closing quote into the URL
   //    (so a typo like "http://x/y". shows up as the same broken link the published page has)
   if (!ctx.inLink) {
@@ -148,7 +155,7 @@ function splitRow(line) {
  * opts: { katex, escapes = true, url(u, kind) → resolved URL, lineOffset }
  */
 export function renderMarkdown(text, opts = {}) {
-  const ctx = { katex: opts.katex || null, escapes: opts.escapes !== false, url: opts.url || ((u) => u), typographer: opts.typographer, ids: new Set(), codeIds: new Map(), codeBlocks: opts.codeBlocks || 'plain' };
+  const ctx = { katex: opts.katex || null, escapes: opts.escapes !== false, url: opts.url || ((u) => u), typographer: opts.typographer, ref: opts.ref || null, ids: new Set(), codeIds: new Map(), codeBlocks: opts.codeBlocks || 'plain' };
   let lines = text.replace(/\r\n?/g, '\n').split('\n');
   let offset = opts.lineOffset || 0;
   // front matter is not part of the post body

@@ -117,3 +117,21 @@ test('codeBlocks: "toha" wraps fences like Toha 4.17+ (stable ids, JSON blob, no
 test('codeBlocks default is the plain Hugo output (no wrapper)', () => {
   assert.equal(renderMarkdown('```\na\n```\n'), '<pre tabindex="0" data-line="0"><code>a\n</code></pre>\n');
 });
+
+test('code spans inside link text render (they used to come out as "undefined")', () => {
+  const r = (s) => renderMarkdown(s);
+  assert.match(r('created with [`rc`](https://github.com/rustfs/cli), the client'), /<a href="https:\/\/github\.com\/rustfs\/cli"[^>]*><code>rc<\/code><\/a>, the client/);
+  assert.match(r('see [the `rc` docs](https://x)'), />the <code>rc<\/code> docs<\/a>/);
+  assert.doesNotMatch(r('[**`a_b`** and *c*](https://x)'), /undefined/);
+});
+
+test('ref/relref shortcodes resolve through opts.ref, like Hugo does at build time', () => {
+  const ref = (t) => (t === 'posts/Series/Part 3 - Object Storage/index.md' ? '/preview/s/posts/series/part-3.html' : null);
+  const r = (s) => renderMarkdown(s, { ref });
+  assert.match(r('since [Part 3]({{< relref "posts/Series/Part 3 - Object Storage/index.md" >}}).'),
+    /since <a href="\/preview\/s\/posts\/series\/part-3\.html">Part 3<\/a>\./);
+  assert.match(r('see [x]({{% ref "posts/Series/Part 3 - Object Storage/index.md" %}})'), /href="\/preview\/s\/posts\/series\/part-3\.html"/);
+  assert.match(r('a [missing]({{< relref "posts/nope.md" >}}) link'), /<a href="#">missing<\/a>/);
+  assert.match(r('literal `{{< relref "x" >}}` in code'), /<code>\{\{&lt; relref &quot;x&quot; &gt;\}\}<\/code>/);
+  assert.doesNotMatch(renderMarkdown('[a]({{< relref "posts/x.md" >}})'), /relref|undefined/, 'no resolver: still a link, not raw text');
+});
