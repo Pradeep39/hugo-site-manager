@@ -490,7 +490,11 @@ async function save({ force = false } = {}) {
     if ($('#auto-preview').checked) buildPreview({ quiet: true });
   } catch (e) {
     setSaveState('● not saved', true);
-    if (e.status === 409 && (await confirmBox('Conflict', e.message, 'Overwrite'))) return save({ force: true });
+    if (e.status === 409) {
+      const moved = /moved, renamed or deleted/.test(e.message);
+      if (await confirmBox(moved ? 'File moved' : 'Conflict', e.message, moved ? 'Recreate it here' : 'Overwrite')) return save({ force: true });
+      return;
+    }
     toast(e.message, true);
   }
 }
