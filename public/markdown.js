@@ -5,6 +5,8 @@
 // like the published page); without KaTeX, math is left as text.
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// Go's html/template escaping, used by Hugo inside render hooks such as Toha's code block (&#34; and &#39;)
+const escGo = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&#34;').replace(/'/g, '&#39;');
 const PUNCT = /[!-\/:-@[-`{-~]/;
 const unescapeMd = (s) => s.replace(/\\([!-\/:-@[-`{-~])/g, '$1');
 
@@ -94,6 +96,26 @@ function renderInline(src, ctx) {
 
 // ---------------------------------------------------------------- blocks
 
+// Toha's code-block wrapper (layouts/_default/_markup/render-codeblock.html in the theme), as Hugo renders it.
+export const CODE_BLOCK_LABELS = {
+  code: 'Code', copied: 'Copied!', copy: 'Copy', copyError: 'Copy failed. Try again.',
+  showAll: 'Show all {count} lines', showLess: 'Show fewer lines',
+};
+/** A stable id per source text (the same block keeps its id while you type elsewhere); repeats get -2, -3 … */
+function codeBlockId(src, seen) {
+  let h = 5381;
+  for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;
+  const base = `hsm-code-block-${h.toString(16)}`;
+  const n = (seen.get(base) || 0) + 1;
+  seen.set(base, n);
+  return n === 1 ? base : `${base}-${n}`;
+}
+function codeBlock(inner, src, lang, attrs, seen) {
+  const data = { copyButton: true, expanded: false, labels: CODE_BLOCK_LABELS, language: '', preview: '', source: src, title: lang || 'Code' };
+  const json = JSON.stringify(data).replace(/</g, '\\u003c'); // a "</script>" in the code can't end the blob
+  return `<div class="code-block" data-code-block${attrs}><div class="code-block-full" id="${codeBlockId(src, seen)}">${inner}</div><script type="application/json" class="code-block-data">${json}</script></div>`;
+}
+
 const RE = {
   blank: /^\s*$/,
   atx: /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/,
@@ -126,7 +148,7 @@ function splitRow(line) {
  * opts: { katex, escapes = true, url(u, kind) → resolved URL, lineOffset }
  */
 export function renderMarkdown(text, opts = {}) {
-  const ctx = { katex: opts.katex || null, escapes: opts.escapes !== false, url: opts.url || ((u) => u), typographer: opts.typographer, ids: new Set() };
+  const ctx = { katex: opts.katex || null, escapes: opts.escapes !== false, url: opts.url || ((u) => u), typographer: opts.typographer, ids: new Set(), codeIds: new Map(), codeBlocks: opts.codeBlocks || 'plain' };
   let lines = text.replace(/\r\n?/g, '\n').split('\n');
   let offset = opts.lineOffset || 0;
   // front matter is not part of the post body
@@ -158,12 +180,16 @@ function renderBlocks(lines, offset, ctx, top) {
       let k = i + 1;
       const closeRe = new RegExp(`^ {0,3}${marker[0] === '`' ? '`' : '~'}{${marker.length},}[ \\t]*$`);
       for (; k < lines.length && !closeRe.test(lines[k]); k++) body.push(lines[k].replace(new RegExp(`^ {0,${indent}}`), ''));
-      if (lang) {
-        // Hugo highlights fenced code with a language (monokai, inline styles) …
-        out.push(`<div class="highlight"${tag(i)}><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-${esc(lang)}" data-lang="${esc(lang)}">${esc(body.join('\n'))}\n</code></pre></div>`);
+      const src = `${body.join('\n')}\n`;
+      // Hugo highlights fenced code with a language (monokai, inline styles) and leaves the rest plain …
+      const highlighted = (attrs, e = esc) => `<div class="highlight"${attrs}><pre tabindex="0" style="color:#f8f8f2;background-color:#272822;-moz-tab-size:4;-o-tab-size:4;tab-size:4;"><code class="language-${esc(lang)}" data-lang="${esc(lang)}">${e(src)}</code></pre></div>`;
+      const plain = (attrs, e = esc) => `<pre tabindex="0"${attrs}><code>${e(src)}</code></pre>`;
+      if (ctx.codeBlocks === 'toha') {
+        // … and Toha 4.17+'s code-block render hook wraps both: the code, plus a JSON blob its script turns into the
+        // header (title, copy button). The live preview builds that header itself (enhanceCodeBlocks in app.js).
+        out.push(codeBlock(lang ? highlighted('', escGo) : plain('', escGo), src, lang, tag(i), ctx.codeIds));
       } else {
-        // … and leaves fences without one as a plain block
-        out.push(`<pre tabindex="0"${tag(i)}><code>${esc(body.join('\n'))}\n</code></pre>`);
+        out.push(lang ? highlighted(tag(i)) : plain(tag(i)));
       }
       i = k + 1;
       continue;

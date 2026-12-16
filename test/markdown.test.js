@@ -99,3 +99,21 @@ test('live preview: root-relative media resolve into the preview build, nothing 
   assert.match(html, /src="\/preview\/pradeepr-cloud\/images\/content\/solution_arch\.gif"/);
 });
 
+
+test('codeBlocks: "toha" wraps fences like Toha 4.17+ (stable ids, JSON blob, no </script> escape)', () => {
+  const md = 'x\n\n```\nreplicaCount: 6\n</script>\n```\n\n```yaml\na: 1\n```\n\n```\nreplicaCount: 6\n</script>\n```\n';
+  const html = renderMarkdown(md, { codeBlocks: 'toha' });
+  assert.equal(html, renderMarkdown(md, { codeBlocks: 'toha' }), 'same output on every render');
+  assert.equal((html.match(/<div class="code-block" data-code-block data-line="\d+">/g) || []).length, 3);
+  const ids = [...html.matchAll(/class="code-block-full" id="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(ids[2], `${ids[0]}-2`, 'a repeated block gets a distinct id');
+  assert.match(html, /<div class="code-block-full" id="[^"]+"><div class="highlight"><pre tabindex="0" style="[^"]+"><code class="language-yaml" data-lang="yaml">a: 1\n<\/code><\/pre><\/div><\/div>/);
+  const blobs = [...html.matchAll(/<script type="application\/json" class="code-block-data">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  assert.deepEqual(blobs.map((b) => b.title), ['Code', 'yaml', 'Code']);
+  assert.equal(blobs[0].source, 'replicaCount: 6\n</script>\n');
+  assert.ok(!/"source":"[^"]*<\/script>/.test(html), 'the source cannot end the <script> early');
+});
+
+test('codeBlocks default is the plain Hugo output (no wrapper)', () => {
+  assert.equal(renderMarkdown('```\na\n```\n'), '<pre tabindex="0" data-line="0"><code>a\n</code></pre>\n');
+});

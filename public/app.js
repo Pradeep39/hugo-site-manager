@@ -904,6 +904,108 @@ function patchBlocks(doc, pc, html) {
   });
 }
 
+/**
+ * Toha builds each code block's header (title, language, copy button) once, when the page loads. Blocks the live
+ * preview inserts later get the same header here, built from the same JSON blob Hugo writes, so the theme's CSS
+ * styles them exactly like the built page. Blocks already done carry data-initialized, as with Toha's own script.
+ */
+function enhanceCodeBlocks(doc, root) {
+  for (const box of root.querySelectorAll('[data-code-block]:not([data-initialized])')) {
+    const full = box.querySelector('.code-block-full');
+    let data;
+    try {
+      data = JSON.parse(box.querySelector('.code-block-data')?.textContent || '');
+    } catch {
+      continue;
+    }
+    if (!full || typeof data.source !== 'string' || !data.labels) continue;
+    const head = doc.createElement('div');
+    head.className = 'code-block-header';
+    const title = doc.createElement('span');
+    title.className = 'code-block-title';
+    title.textContent = data.title;
+    head.append(title);
+    if (data.language) {
+      const lang = doc.createElement('span');
+      lang.className = 'code-block-language';
+      lang.textContent = data.language;
+      head.append(lang);
+    }
+    const status = doc.createElement('span');
+    status.className = 'code-block-status visually-hidden';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    if (data.copyButton) {
+      const btn = doc.createElement('button');
+      btn.className = 'code-block-copy';
+      btn.type = 'button';
+      btn.textContent = data.labels.copy;
+      let reset = 0;
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        clearTimeout(reset);
+        status.textContent = '';
+        try {
+          const clip = doc.defaultView?.navigator.clipboard;
+          if (!clip?.writeText) throw new Error('Clipboard unavailable');
+          await clip.writeText(data.source);
+          btn.textContent = status.textContent = data.labels.copied;
+        } catch {
+          btn.textContent = status.textContent = data.labels.copyError;
+        } finally {
+          btn.disabled = false;
+          reset = setTimeout(() => { btn.textContent = data.labels.copy; }, 2000);
+        }
+      });
+      head.append(btn);
+    }
+    head.append(status);
+    box.insertBefore(head, full);
+    box.dataset.initialized = 'true';
+  }
+}
+
+/**
+ * Toha also runs highlight.js over every `pre code` once, at page load: that gives code its block layout (code.hljs)
+ * and its colours. Blocks the live preview inserts later get the same pass here, with the same version (the site's
+ * own node_modules, served as one ES module at /vendor/highlight.mjs) and Toha's settings. Only on sites whose built
+ * page shows it.
+ */
+let hljsLoad = null;
+function loadHljs() {
+  hljsLoad ??= import('/vendor/highlight.mjs').then((m) => {
+    const hljs = m.default;
+    hljs.configure({ ignoreUnescapedHTML: true });
+    return hljs;
+  }).catch((e) => {
+    hljsLoad = null; // try again on the next render
+    throw e;
+  });
+  return hljsLoad;
+}
+function usesHljs(doc, pc) {
+  if (!S.site?.id) return false;
+  const key = `hsm.hljs.${S.site.id}`;
+  if (!pc.dataset.hsmLive) {
+    if (doc.querySelector('pre code.hljs')) localStorage.setItem(key, '1');
+    else if (doc.querySelector('pre code') && localStorage.getItem(key) !== '1') localStorage.setItem(key, '0');
+  }
+  return localStorage.getItem(key) === '1';
+}
+async function highlightCodeBlocks(root) {
+  const todo = [...root.querySelectorAll('pre code:not([data-highlighted])')];
+  if (!todo.length) return;
+  let hljs;
+  try {
+    hljs = await loadHljs();
+  } catch {
+    return;
+  }
+  let n = 0;
+  for (const el of todo) if (el.isConnected && !el.dataset.highlighted) { hljs.highlightElement(el); n++; }
+  if (n) scrollSync.sync(); // code.hljs adds padding: re-measure the blocks
+}
+
 /** Media written as raw HTML (<video src="clip.mp4">) gets the same relative-path treatment. */
 function fixMedia(root) {
   const sel = 'img, video, source, audio';
@@ -923,6 +1025,38 @@ function fixMedia(root) {
     }
   }
 }
+/**
+ * How the site's theme renders fenced code: Toha 4.17+ wraps each block ([data-code-block]), older themes leave a bare
+ * <pre>. Read it from the built page the first time it has a code block, and remember it per site, so a post that
+ * has none yet still gets the right style when you add one.
+ */
+function codeBlockStyle(doc, pc) {
+  if (!S.site?.id) return 'plain';
+  const key = `hsm.codeBlocks.${S.site.id}`;
+  if (!pc.dataset.hsmLive) {
+    // Toha's own stylesheet styles .code-block-header, so its presence identifies the theme even on a page with no
+    // code. Never downgrade from 'toha': a post whose only code bypasses the render hook ({{< highlight >}}, raw
+    // <pre>) still renders fenced code the Toha way.
+    if (doc.querySelector('[data-code-block]') || hasCssRule(doc, '.code-block-header')) localStorage.setItem(key, 'toha');
+    else if (pc.querySelector('pre > code') && localStorage.getItem(key) !== 'toha') localStorage.setItem(key, 'plain');
+  }
+  return localStorage.getItem(key) || 'plain';
+}
+
+/** Does any same-origin stylesheet of `doc` have a rule whose selector mentions `selector`? */
+function hasCssRule(doc, selector) {
+  for (const sheet of doc.styleSheets) {
+    let rules;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue; // cross-origin sheet (fonts, CDNs)
+    }
+    const walk = (list) => [...list].some((r) => (r.selectorText || '').includes(selector) || (r.cssRules && walk(r.cssRules)));
+    if (walk(rules)) return true;
+  }
+  return false;
+}
 function liveRender({ force = false } = {}) {
   if (previewMode !== 'live' || !isMarkdownFile() || !isSamePage()) return;
   const doc = frame.contentDocument;
@@ -932,10 +1066,14 @@ function liveRender({ force = false } = {}) {
     katex: window.katex,
     escapes: S.site?.mathMarkdownEscapes !== false,
     url: liveUrl,
+    codeBlocks: codeBlockStyle(doc, pc),
   });
   if (!force && html === lastLiveHtml && pc.dataset.hsmLive === '1') return;
   lastLiveHtml = html;
+  const hljsOn = usesHljs(doc, pc); // read the built page before the first patch replaces it
   patchBlocks(doc, pc, html);
+  enhanceCodeBlocks(doc, pc);
+  if (hljsOn) highlightCodeBlocks(pc);
   pc.dataset.hsmLive = '1';
   scrollSync.focusNow(); // before the browser paints the new blocks
   if (!doc.getElementById('hsm-katex-css')) {
