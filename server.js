@@ -405,14 +405,18 @@ route('GET', '/api/jobs/:jid', async (req, res, p, s, url) => {
 
 // ------------------------------------------------------------------ server
 
-/** "/mysite/public/" for build.baseURL https://host/mysite/public/ (null for root sites, which can't be told apart). */
-function sitePrefix(site) {
+/** The production paths a site's files are linked by: "/mysite/public/" for build.baseURL https://host/mysite/public/
+ *  (none for a root site, whose paths can't be told apart from the app's own), plus build.assetPrefixes. */
+function sitePrefixes(site) {
+  const out = [];
   try {
     const p = new URL(site.build.baseURL, 'http://x').pathname;
-    return p.length > 1 ? p.replace(/\/?$/, '/') : null;
-  } catch {
-    return null;
+    if (p.length > 1) out.push(p.replace(/\/?$/, '/'));
+  } catch { /* no baseURL */ }
+  for (const a of site.build.assetPrefixes || []) {
+    if (typeof a === 'string' && a.length > 1 && a.startsWith('/')) out.push(a.replace(/\/?$/, '/'));
   }
+  return out;
 }
 
 let katexDistCache;
@@ -501,8 +505,8 @@ export async function handle(req, res) {
   // preview those requests land here; serve them from that site's preview build.
   if (session && req.method === 'GET') {
     for (const site of config().sites) {
-      const prefix = sitePrefix(site);
-      if (prefix && pathname.startsWith(prefix)) {
+      const prefix = sitePrefixes(site).find((p) => pathname.startsWith(p));
+      if (prefix) {
         const root = build.previewDir(site);
         if (fs.existsSync(root)) return serveFile(req, res, safeJoin(root, pathname.slice(prefix.length)), { csp: false });
       }
