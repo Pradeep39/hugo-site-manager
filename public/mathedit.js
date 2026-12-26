@@ -773,8 +773,10 @@ export function initMathAssist(opts) {
       const env = line.match(/\\begin\{([^}]+)\}(?:\{[^}]*\})?\s*$/);
       if (env && region) {
         const rest = v.slice(caret, region.closed ? region.innerEnd : v.length);
-        const opens = (rest.match(new RegExp(`\\\\begin\\{${env[1].replace(/[*]/g, '\\*')}\\}`, 'g')) || []).length;
-        const closes = (rest.match(new RegExp(`\\\\end\\{${env[1].replace(/[*]/g, '\\*')}\\}`, 'g')) || []).length;
+        // the name is whatever is typed between the braces so far: escape all of it (an unescaped "(" crashed here)
+        const name = env[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const opens = (rest.match(new RegExp(`\\\\begin\\{${name}\\}`, 'g')) || []).length;
+        const closes = (rest.match(new RegExp(`\\\\end\\{${name}\\}`, 'g')) || []).length;
         if (closes <= opens) {
           e.preventDefault();
           replace(caret, caret, `\n${indent}  \n${indent}\\end{${env[1]}}`);

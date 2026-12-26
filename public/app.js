@@ -1,5 +1,6 @@
 // Hugo Site Manager — browser client (no build step, no dependencies).
-import { highlight } from './highlight.js';
+import { highlightRaw } from './highlight.js';
+import { splitLines, patchLines } from './overlay.js';
 import { initMathAssist } from './mathedit.js';
 import { initScrollSync } from './scrollsync.js';
 import { renderMarkdown, previewAssetUrl } from './markdown.js';
@@ -19,8 +20,9 @@ function el(tag, attrs = {}, ...kids) {
   return e;
 }
 
-async function api(method, url, body, { raw = false } = {}) {
+async function api(method, url, body, { raw = false, timeout = 0 } = {}) {
   const opts = { method, headers: { 'X-HSM': '1' } };
+  if (timeout) opts.signal = AbortSignal.timeout(timeout);
   if (body instanceof Blob || body instanceof ArrayBuffer) opts.body = body;
   else if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -330,13 +332,25 @@ const hl = $('#editor-hl');
 let hlOn = localStorage.getItem('hsm.colours') !== 'off';
 let scrollSyncRef = null; // set once the preview section below is initialised
 let hlFrame = 0;
+let hlLines = []; // the overlay's lines as rendered (see overlay.js)
+const hlTemplate = document.createElement('template');
+const parseLines = (html) => { hlTemplate.innerHTML = html; return [...hlTemplate.content.childNodes]; };
+function resetHighlight() {
+  hlLines = [];
+  hl.replaceChildren();
+}
 function renderHighlight() {
   cancelAnimationFrame(hlFrame);
   hlFrame = requestAnimationFrame(() => {
     // Always rendered (invisible when colours are off): scroll sync measures headings in it.
     if (!S.file || S.file.binary) return;
-    hl.innerHTML = highlight(editor.value, S.file.path);
-    syncOverlay();
+    // sizes first (reading them after the patch would force a layout inside this frame), then only the changed lines
+    const w = editor.clientWidth, h = editor.clientHeight;
+    hlLines = patchLines(hl, hlLines, splitLines(highlightRaw(editor.value, S.file.path)), parseLines);
+    hl.style.width = `${w}px`;
+    hl.style.height = `${h}px`;
+    hl.scrollTop = editor.scrollTop;
+    hl.scrollLeft = editor.scrollLeft;
     scrollSyncRef?.invalidate();
   });
 }
@@ -416,7 +430,10 @@ function closeFile() {
 }
 
 async function openFile(path) {
-  if (S.dirty && S.file?.path !== path && !(await confirmBox('Unsaved changes', `Discard your unsaved edits to ${S.file.path}?`, 'Discard'))) return;
+  if (S.dirty && S.file?.path !== path) {
+    if (!(await confirmBox('Unsaved changes', `Discard your unsaved edits to ${S.file.path}?`, 'Discard'))) return;
+    dropDraft(S.file.path);
+  }
   let f;
   try {
     f = await api('GET', sitePath(`/file?path=${enc(path)}`));
@@ -445,8 +462,10 @@ async function openFile(path) {
     $('#binary-view').classList.add('hidden');
     editorWrap.classList.remove('hidden');
     editor.value = f.content;
+    resetHighlight();
     mathAssist.hide();
     renderHighlight();
+    offerDraft(f);
     editor.scrollTop = 0;
     $('#save').disabled = false;
     syncDraftToggle();
@@ -469,34 +488,136 @@ editor.addEventListener('input', () => {
   renderHighlight();
   if (!S.file) return;
   S.dirty = editor.value !== S.file.content;
-  setSaveState(S.dirty ? '● unsaved' : '', S.dirty);
+  if (!S.file.conflict) setSaveState(S.dirty ? '● unsaved' : '', S.dirty);
   syncDraftToggle();
+  keepDraftSoon();
+  scheduleAutosave();
 });
+
+// ------------------------------------------------------------------ autosave, drafts, changes on the server
+// Autosave: 3 s after the last keystroke, and when the window loses focus or the tab is hidden. Saves never overlap
+// and time out instead of hanging. A conflict (the file changed on the server) pauses autosave for that file and
+// says so; Save then asks whether to overwrite, as before.
+const autosaveBox = $('#autosave');
+autosaveBox.checked = localStorage.getItem('hsm.autosave') !== 'off';
+autosaveBox.addEventListener('change', () => {
+  localStorage.setItem('hsm.autosave', autosaveBox.checked ? 'on' : 'off');
+  if (autosaveBox.checked) scheduleAutosave();
+});
+let autoTimer = 0;
+function scheduleAutosave(delay = 3000) {
+  clearTimeout(autoTimer);
+  if (autosaveBox.checked && S.dirty && S.file && !S.file.binary && !S.file.conflict) autoTimer = setTimeout(() => save({ auto: true }), delay);
+}
+window.addEventListener('blur', () => scheduleAutosave(0));
+document.addEventListener('visibilitychange', () => { if (document.hidden) scheduleAutosave(0); });
+
+// A copy of the unsaved text in this browser, so a crash, a killed tab or an expired session loses nothing.
+const draftKey = (p) => `hsm.draft:${S.site?.id}:${p}`;
+let draftTimer = 0;
+function keepDraftSoon() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    if (!S.file || S.file.binary) return;
+    try {
+      if (S.dirty) localStorage.setItem(draftKey(S.file.path), JSON.stringify({ content: editor.value, baseHash: S.file.hash, t: Date.now() }));
+      else localStorage.removeItem(draftKey(S.file.path));
+    } catch { /* storage full: the autosave still covers it */ }
+  }, 800);
+}
+const dropDraft = (p) => { try { localStorage.removeItem(draftKey(p)); } catch { /* ignore */ } };
+async function offerDraft(f) {
+  let d;
+  try { d = JSON.parse(localStorage.getItem(draftKey(f.path)) || 'null'); } catch { d = null; }
+  if (!d || typeof d.content !== 'string') return;
+  if (d.content === f.content) return dropDraft(f.path);
+  const when = new Date(d.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const changed = d.baseHash !== f.hash ? ' The file has changed on the server since; saving will ask before overwriting.' : '';
+  if (await confirmBox('Unsaved changes found', `This browser kept edits to ${f.path} from ${when} that were never saved.${changed}`, 'Restore them')) {
+    if (S.file !== f) return;
+    editor.value = d.content;
+    editor.dispatchEvent(new Event('input'));
+  } else dropDraft(f.path);
+}
+
+// The open file changed on the server (another tab, a script, the API): reload it if nothing here is unsaved,
+// otherwise say so before the next save runs into a conflict.
+async function checkServerCopy() {
+  const f = S.file;
+  if (!f || f.binary || saving || document.hidden) return;
+  let cur;
+  try { cur = await api('GET', sitePath(`/file?path=${enc(f.path)}`), undefined, { timeout: 15000 }); } catch { return; }
+  if (S.file !== f || cur.hash === f.hash) return;
+  if (!S.dirty) {
+    const { selectionStart: a, selectionEnd: b, scrollTop } = editor;
+    f.content = cur.content; f.hash = cur.hash;
+    editor.value = cur.content;
+    editor.setSelectionRange(Math.min(a, cur.content.length), Math.min(b, cur.content.length));
+    editor.scrollTop = scrollTop;
+    renderHighlight();
+    liveRenderSoon();
+    toast('Reloaded: this file changed on the server.');
+  } else if (!f.conflict) {
+    f.conflict = true;
+    clearTimeout(autoTimer);
+    setSaveState('⚠ changed on the server: Save to choose', true);
+    toast('This file changed on the server while you were editing. Autosave is paused for it; Save to overwrite or keep reading.', true);
+  }
+}
+setInterval(checkServerCopy, 20000);
+window.addEventListener('focus', () => checkServerCopy());
 
 window.addEventListener('beforeunload', (e) => {
   if (S.dirty) e.preventDefault();
 });
 
-async function save({ force = false } = {}) {
+let saving = null; // the save in flight, if any: saves never overlap
+let saveAgain = false;
+async function save({ force = false, auto = false } = {}) {
   if (!S.file || S.file.binary) return;
-  const content = editor.value;
-  setSaveState('saving…');
-  try {
-    const r = await api('PUT', sitePath('/file'), { path: S.file.path, content, baseHash: S.file.hash, force });
-    S.file.content = content;
-    S.file.hash = r.hash;
-    S.dirty = editor.value !== content;
-    setSaveState(`saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-    if ($('#auto-preview').checked) buildPreview({ quiet: true });
-  } catch (e) {
-    setSaveState('● not saved', true);
-    if (e.status === 409) {
-      const moved = /moved, renamed or deleted/.test(e.message);
-      if (await confirmBox(moved ? 'File moved' : 'Conflict', e.message, moved ? 'Recreate it here' : 'Overwrite')) return save({ force: true });
-      return;
-    }
-    toast(e.message, true);
+  if (saving) { // one more save when this one finishes, so the newest text always gets saved
+    if (!auto) saveAgain = true;
+    return saving;
   }
+  const f = S.file;
+  const content = editor.value;
+  if (auto && (content === f.content || f.conflict)) return;
+  clearTimeout(autoTimer);
+  let outcome = null;
+  saving = (async () => {
+    setSaveState(auto ? 'saving (auto)…' : 'saving…');
+    try {
+      const r = await api('PUT', sitePath('/file'), { path: f.path, content, baseHash: f.hash, force }, { timeout: 20000 });
+      f.content = content;
+      f.hash = r.hash;
+      f.conflict = false;
+      if (S.file === f) {
+        S.dirty = editor.value !== content;
+        setSaveState(`${auto ? 'auto-saved' : 'saved'} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${S.dirty ? ' ●' : ''}`, S.dirty);
+      }
+      if (editor.value === content) dropDraft(f.path);
+      if (!auto && $('#auto-preview').checked) buildPreview({ quiet: true });
+    } catch (e) {
+      if (S.file === f) setSaveState('● not saved', true);
+      if (e.status === 409) {
+        f.conflict = true;
+        outcome = e;
+        if (S.file === f) setSaveState('⚠ changed on the server: Save to choose', true);
+        if (auto) toast('Not auto-saved: this file changed on the server. Save to choose whether to overwrite.', true);
+        return;
+      }
+      const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError';
+      toast(timedOut ? 'Saving timed out (the server did not answer in 20 s). Your text is kept; it will try again.' : e.message, true);
+      if (timedOut || !e.status) scheduleAutosave(15000); // network trouble: retry later
+    }
+  })();
+  try { await saving; } finally { saving = null; }
+  if (outcome && !auto) {
+    const moved = /moved, renamed or deleted/.test(outcome.message);
+    if (await confirmBox(moved ? 'File moved' : 'Conflict', outcome.message, moved ? 'Recreate it here' : 'Overwrite')) return save({ force: true });
+  }
+  if (saveAgain) { saveAgain = false; return save(); }
+  if (S.dirty) scheduleAutosave();
 }
 $('#save').addEventListener('click', () => save());
 

@@ -283,6 +283,12 @@ export function languageFor(path) {
   return EXT_LANG[ext] || null;
 }
 
+/** The highlighted HTML before line markers: what highlight() returns, minus them. */
+export function highlightRaw(text, path = 'x.md') {
+  const lang = languageFor(path);
+  return lang ? highlightCode(text, lang) : esc(text);
+}
+
 /** HTML for the overlay. Unknown file types come back escaped but uncoloured. */
 export function highlight(text, path = 'x.md') {
   const lang = languageFor(path);
