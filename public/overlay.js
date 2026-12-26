@@ -28,8 +28,10 @@ export function splitLines(html) {
   return lines;
 }
 
-/** The markup of line i: its scroll-sync marker, then the line (a zero-width space keeps an empty line one line high). */
-export const lineMarkup = (html, i) => `<span class="l"><i class="ln" data-l="${i}"></i>${html || '\u200b'}</span>`;
+/** The markup of line i: its scroll-sync marker, then the line. A line with no text (empty, or only tags, as inside a
+ *  code block or the front matter) gets a zero-width space, or its block would collapse to no height. */
+export const lineMarkup = (html, i) =>
+  `<span class="l"><i class="ln" data-l="${i}"></i>${html}${html.replace(/<[^>]*>/g, '') ? '' : '\u200b'}</span>`;
 
 /**
  * Patch `container` (whose children are the lines of `prev`) to show `next`: keep the unchanged lines at both ends,

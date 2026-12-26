@@ -31,7 +31,9 @@ async function api(method, url, body, { raw = false, timeout = 0 } = {}) {
   const r = await fetch(url, opts);
   if (r.status === 401 && !url.endsWith('/login')) {
     showLogin();
-    throw new Error('Please sign in again');
+    const e = new Error('Please sign in again');
+    e.status = 401;
+    throw e;
   }
   const data = raw ? r : await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -110,7 +112,8 @@ $('#login-form').addEventListener('submit', async (ev) => {
       // Session expired mid-edit: keep the open file and unsaved text.
       $('#login').classList.add('hidden');
       $('#app').classList.remove('hidden');
-      toast('Signed in again — press Save to retry');
+      toast('Signed in again — your unsaved text is still here');
+      scheduleAutosave(0);
     } else boot();
   } catch (e) {
     $('#login-error').textContent = e.message;
@@ -124,7 +127,13 @@ $('#logout').addEventListener('click', async () => {
 
 // ------------------------------------------------------------------ dialog helper
 
-function dialog(title, fields, okLabel = 'OK') {
+let dialogQueue = Promise.resolve();
+function dialog(...args) {
+  const run = dialogQueue.then(() => dialogNow(...args));
+  dialogQueue = run.catch(() => {});
+  return run;
+}
+function dialogNow(title, fields, okLabel = 'OK') {
   const d = $('#dialog');
   $('#dialog-title').textContent = title;
   const body = $('#dialog-body');
@@ -251,8 +260,25 @@ function setTab(tab) {
   if (tab === 'activity') renderActivity();
 }
 
+/** May the open file be left? Saves first when autosave is on; otherwise (or if that failed) asks to discard. */
+async function leaveFile() {
+  if (!S.dirty || !S.file) return true;
+  clearTimeout(autoTimer);
+  if (autosaveBox.checked && !S.file.conflict && !loggedOut()) await save();
+  if (!S.dirty) return true;
+  if (!(await confirmBox('Unsaved changes', `Discard your unsaved edits to ${S.file.path}?`, 'Discard'))) {
+    scheduleAutosave();
+    return false;
+  }
+  clearTimeout(autoTimer);
+  clearTimeout(draftTimer);
+  dropDraft(S.file.path);
+  S.dirty = false;
+  return true;
+}
+
 $('#site-select').addEventListener('change', async (ev) => {
-  if (S.dirty && !(await confirmBox('Unsaved changes', 'Discard your unsaved edits?', 'Discard'))) {
+  if (!(await leaveFile())) {
     ev.target.value = S.site.id;
     return;
   }
@@ -415,11 +441,13 @@ const mathAssist = initMathAssist({
 });
 
 function closeFile() {
+  clearTimeout(autoTimer);
+  clearTimeout(draftTimer);
   S.file = null;
   S.dirty = false;
   editor.value = '';
   syncDraftToggle();
-  hl.textContent = '';
+  resetHighlight();
   mathAssist.hide();
   editorWrap.classList.add('hidden');
   $('#binary-view').classList.add('hidden');
@@ -430,10 +458,7 @@ function closeFile() {
 }
 
 async function openFile(path) {
-  if (S.dirty && S.file?.path !== path) {
-    if (!(await confirmBox('Unsaved changes', `Discard your unsaved edits to ${S.file.path}?`, 'Discard'))) return;
-    dropDraft(S.file.path);
-  }
+  if (S.file?.path !== path && !(await leaveFile())) return;
   let f;
   try {
     f = await api('GET', sitePath(`/file?path=${enc(path)}`));
@@ -503,11 +528,13 @@ autosaveBox.checked = localStorage.getItem('hsm.autosave') !== 'off';
 autosaveBox.addEventListener('change', () => {
   localStorage.setItem('hsm.autosave', autosaveBox.checked ? 'on' : 'off');
   if (autosaveBox.checked) scheduleAutosave();
+  else clearTimeout(autoTimer);
 });
 let autoTimer = 0;
+const loggedOut = () => !$('#login').classList.contains('hidden');
 function scheduleAutosave(delay = 3000) {
   clearTimeout(autoTimer);
-  if (autosaveBox.checked && S.dirty && S.file && !S.file.binary && !S.file.conflict) autoTimer = setTimeout(() => save({ auto: true }), delay);
+  if (autosaveBox.checked && S.dirty && S.file && !S.file.binary && !S.file.conflict && !loggedOut()) autoTimer = setTimeout(() => save({ auto: true }), delay);
 }
 window.addEventListener('blur', () => scheduleAutosave(0));
 document.addEventListener('visibilitychange', () => { if (document.hidden) scheduleAutosave(0); });
@@ -535,8 +562,13 @@ async function offerDraft(f) {
   const changed = d.baseHash !== f.hash ? ' The file has changed on the server since; saving will ask before overwriting.' : '';
   if (await confirmBox('Unsaved changes found', `This browser kept edits to ${f.path} from ${when} that were never saved.${changed}`, 'Restore them')) {
     if (S.file !== f) return;
+    if (d.baseHash !== f.hash) { // saving against the draft's own base makes the server answer "conflict": Save asks first
+      f.hash = d.baseHash;
+      f.conflict = true;
+    }
     editor.value = d.content;
     editor.dispatchEvent(new Event('input'));
+    if (f.conflict) setSaveState('⚠ changed on the server: Save to choose', true);
   } else dropDraft(f.path);
 }
 
@@ -544,16 +576,27 @@ async function offerDraft(f) {
 // otherwise say so before the next save runs into a conflict.
 async function checkServerCopy() {
   const f = S.file;
-  if (!f || f.binary || saving || document.hidden) return;
+  if (!f || f.binary || saving || document.hidden || loggedOut()) return;
+  const base = f.hash;
   let cur;
   try { cur = await api('GET', sitePath(`/file?path=${enc(f.path)}`), undefined, { timeout: 15000 }); } catch { return; }
-  if (S.file !== f || cur.hash === f.hash) return;
+  // a save that finished meanwhile makes this answer stale: it may predate that save
+  if (S.file !== f || saving || f.hash !== base || cur.hash === f.hash) return;
+  if (cur.content === editor.value) { // our own save landed after all (e.g. it timed out here but the server got it)
+    f.content = cur.content; f.hash = cur.hash; f.conflict = false;
+    S.dirty = false;
+    setSaveState(`saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+    dropDraft(f.path);
+    return;
+  }
   if (!S.dirty) {
     const { selectionStart: a, selectionEnd: b, scrollTop } = editor;
-    f.content = cur.content; f.hash = cur.hash;
+    f.content = cur.content; f.hash = cur.hash; f.conflict = false;
     editor.value = cur.content;
     editor.setSelectionRange(Math.min(a, cur.content.length), Math.min(b, cur.content.length));
     editor.scrollTop = scrollTop;
+    setSaveState('');
+    syncDraftToggle();
     renderHighlight();
     liveRenderSoon();
     toast('Reloaded: this file changed on the server.');
@@ -573,17 +616,19 @@ window.addEventListener('beforeunload', (e) => {
 
 let saving = null; // the save in flight, if any: saves never overlap
 let saveAgain = false;
-async function save({ force = false, auto = false } = {}) {
-  if (!S.file || S.file.binary) return;
+async function save({ force = false, auto = false, file = null } = {}) {
+  const f = S.file;
+  if (!f || f.binary || (file && file !== f)) return; // a retry meant for a file that is no longer open
+  if (auto && (!autosaveBox.checked || loggedOut())) return;
   if (saving) { // one more save when this one finishes, so the newest text always gets saved
     if (!auto) saveAgain = true;
     return saving;
   }
-  const f = S.file;
   const content = editor.value;
   if (auto && (content === f.content || f.conflict)) return;
   clearTimeout(autoTimer);
   let outcome = null;
+  let failed = false;
   saving = (async () => {
     setSaveState(auto ? 'saving (auto)…' : 'saving…');
     try {
@@ -598,7 +643,9 @@ async function save({ force = false, auto = false } = {}) {
       if (editor.value === content) dropDraft(f.path);
       if (!auto && $('#auto-preview').checked) buildPreview({ quiet: true });
     } catch (e) {
+      failed = true;
       if (S.file === f) setSaveState('● not saved', true);
+      if (e.status === 401) return; // the sign-in form is up; signing in resumes autosave
       if (e.status === 409) {
         f.conflict = true;
         outcome = e;
@@ -607,17 +654,19 @@ async function save({ force = false, auto = false } = {}) {
         return;
       }
       const timedOut = e.name === 'TimeoutError' || e.name === 'AbortError';
-      toast(timedOut ? 'Saving timed out (the server did not answer in 20 s). Your text is kept; it will try again.' : e.message, true);
-      if (timedOut || !e.status) scheduleAutosave(15000); // network trouble: retry later
+      const network = timedOut || !e.status;
+      toast(timedOut ? 'Saving timed out (the server did not answer in 20 s). Your text is kept; it will try again.'
+        : network ? `Not saved (${e.message}). Your text is kept; it will try again.` : `Not saved: ${e.message}`, true);
+      if (network) scheduleAutosave(15000); // network trouble: try again later; a server error waits for the next edit
     }
   })();
   try { await saving; } finally { saving = null; }
-  if (outcome && !auto) {
+  if (outcome && !auto && S.file === f) {
     const moved = /moved, renamed or deleted/.test(outcome.message);
-    if (await confirmBox(moved ? 'File moved' : 'Conflict', outcome.message, moved ? 'Recreate it here' : 'Overwrite')) return save({ force: true });
+    if (await confirmBox(moved ? 'File moved' : 'Conflict', outcome.message, moved ? 'Recreate it here' : 'Overwrite')) return save({ force: true, file: f });
   }
   if (saveAgain) { saveAgain = false; return save(); }
-  if (S.dirty) scheduleAutosave();
+  if (S.dirty && !failed) scheduleAutosave();
 }
 $('#save').addEventListener('click', () => save());
 
@@ -625,7 +674,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key === 's') {
     e.preventDefault();
-    save();
+    if (!$('#dialog').open) save();
   } else if (mod && document.activeElement === editor && ['b', 'i', 'k'].includes(e.key)) {
     e.preventDefault();
     md({ b: 'bold', i: 'italic', k: 'link' }[e.key]);

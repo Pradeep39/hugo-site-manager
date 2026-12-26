@@ -82,3 +82,14 @@ test('renderMarkdown survives a half-typed link with a stray "%" (it threw URIEr
   assert.doesNotThrow(() => renderMarkdown('A [link](https://example.com/a% and more', {}));
   assert.match(renderMarkdown('[x](https://example.com/100%25)', {}), /href="https:\/\/example\.com\/100%25"/);
 });
+
+test('a line with no text keeps its height even when it is only tags (blank lines in code blocks, front matter, strings)', () => {
+  const src = '---\ntitle: "x"\n\ndraft: true\n---\n\n```python\ndef f():\n\n    """doc\n\n    end"""\n```\n';
+  const lines = splitLines(highlightRaw(src, 'post.md'));
+  lines.forEach((h, i) => {
+    const visible = lineMarkup(h, i).replace(/<[^>]*>/g, '');
+    assert.ok(visible.length > 0, `line ${i} (${JSON.stringify(src.split('\n')[i])}) would collapse: ${h}`);
+  });
+  assert.match(lineMarkup('<span class="t-codeblock"></span>', 3), /<span class="t-codeblock"><\/span>​<\/span>$/);
+  assert.doesNotMatch(lineMarkup('<span class="t-codeblock">x</span>', 3), /​/, 'no extra character on a line with text');
+});
