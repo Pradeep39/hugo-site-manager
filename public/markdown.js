@@ -39,8 +39,10 @@ function smart(s) {
 }
 
 // Toha's link render hook opens external links in a new tab.
+// decodeURI throws on a stray "%" (common while a link is half typed); fall back to the address as written
+const safeDecodeURI = (s) => { try { return decodeURI(s); } catch { return s; } };
 const link = (href, inner, extra = '') =>
-  `<a href="${esc(encodeURI(decodeURI(href)).replace(/%25([0-9A-F]{2})/gi, '%$1'))}"${extra}${/^https?:/i.test(href) ? ' target="_blank" rel="noopener"' : ''}>${inner}</a>`;
+  `<a href="${esc(encodeURI(safeDecodeURI(href)).replace(/%25([0-9A-F]{2})/gi, '%$1'))}"${extra}${/^https?:/i.test(href) ? ' target="_blank" rel="noopener"' : ''}>${inner}</a>`;
 
 // slots is shared with nested calls (link text), so a code span stashed by the outer call still resolves
 // inside the link: [`rc`](url) used to render as "undefined".

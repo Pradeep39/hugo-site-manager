@@ -316,3 +316,9 @@ test('\\begin{array} gets a selected column spec', async () => {
   type(['Tab']);
   assert.equal(caretMarker(), '$$\\begin{array}{cc|c}|\\end{array}$$');
 });
+
+test('an environment name with regex characters does not crash the \\begin mirroring (it threw "Unterminated group")', async () => {
+  await setup('$$|$$');
+  assert.doesNotThrow(() => type([...'\\begin{', ...'a(b', 'Enter']));
+  assert.doesNotThrow(() => type([...'x[^$', 'Enter']));
+});

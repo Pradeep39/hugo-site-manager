@@ -110,6 +110,8 @@ code { font-family: var(--mono); background: var(--code); padding: 1px 4px; bord
 #editor { width: 100%; height: 100%; resize: none; background: var(--panel); color: var(--ink); z-index: 1; overflow: auto; }
 /* always laid out (scroll sync measures headings in it); only visible when colours are on */
 .editor-hl { overflow: hidden; pointer-events: none; color: var(--ink); visibility: hidden; }
+/* one block per source line (overlay.js): a block boundary breaks the line exactly like the "\n" in the textarea */
+.editor-hl > .l { display: block; }
 .editor-wrap.hl .editor-hl { visibility: visible; }
 .editor-wrap.hl #editor { background: transparent; color: transparent; caret-color: var(--ink); -webkit-text-fill-color: transparent; }
 .editor-wrap.hl #editor::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
